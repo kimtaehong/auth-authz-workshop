@@ -1,0 +1,8 @@
+/basic-auth-workshop
+*.exe
+.DS_Store
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+NOTES.md
