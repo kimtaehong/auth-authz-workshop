@@ -4,6 +4,7 @@ go 1.25.1
 
 require (
 	github.com/glebarez/sqlite v1.11.0
+	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/labstack/echo/v4 v4.15.4
 	golang.org/x/crypto v0.53.0
 	gorm.io/gorm v1.31.2

@@ -5,15 +5,19 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+var jwtSecret = []byte("workshop-super-secret-key")
 
 type User struct {
 	Username     string `gorm:"primaryKey" json:"username"`
@@ -45,15 +49,66 @@ func (s *UserStore) Create(username, password string) error {
 	return nil
 }
 
-// TODO: username으로 User를 조회하고, bcrypt.CompareHashAndPassword로
-// password를 검증하세요. 성공하면 (*User, true), 실패하면 (nil, false)를 반환합니다.
 func (s *UserStore) Verify(username, password string) (*User, bool) {
-	return nil, false
+	var u User
+	if err := s.db.First(&u, "username = ?", username).Error; err != nil {
+		return nil, false
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)); err != nil {
+		return nil, false
+	}
+	return &u, true
 }
 
 type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+}
+
+type Claims struct {
+	Username string `json:"username"`
+	jwt.RegisteredClaims
+}
+
+func generateToken(username string) (string, error) {
+	claims := Claims{
+		Username: username,
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	return token.SignedString(jwtSecret)
+}
+
+// TODO: err가 있거나 token.Valid가 false이면 401 Unauthorized 에러를 반환하세요.
+// (힌트: echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired token"))
+func parseToken(tokenString string) (*Claims, error) {
+	claims := &Claims{}
+	jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
+		return jwtSecret, nil
+	})
+
+	return claims, nil
+}
+
+func jwtMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		authHeader := c.Request().Header.Get("Authorization")
+		parts := strings.SplitN(authHeader, " ", 2)
+		if len(parts) != 2 || parts[0] != "Bearer" {
+			return echo.NewHTTPError(http.StatusUnauthorized, "missing bearer token")
+		}
+
+		claims, err := parseToken(parts[1])
+		if err != nil {
+			return err
+		}
+
+		c.Set("claims", claims)
+		return next(c)
+	}
 }
 
 func main() {
@@ -87,11 +142,24 @@ func main() {
 		if err := c.Bind(&creds); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
-		if _, ok := store.Verify(creds.Username, creds.Password); !ok {
+		user, ok := store.Verify(creds.Username, creds.Password)
+		if !ok {
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		}
-		return c.JSON(http.StatusOK, map[string]string{"message": "login ok"})
+
+		token, err := generateToken(user.Username)
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]string{"token": token})
 	})
+
+	e.GET("/protected", func(c echo.Context) error {
+		claims := c.Get("claims").(*Claims)
+		return c.JSON(http.StatusOK, map[string]string{
+			"message": "welcome, " + claims.Username,
+		})
+	}, jwtMiddleware)
 
 	go func() {
 		if err := e.Start(":8080"); err != nil && err != http.ErrServerClosed {
