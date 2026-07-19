@@ -36,13 +36,16 @@ func NewUserStore(db *gorm.DB) (*UserStore, error) {
 	return &UserStore{db: db}, nil
 }
 
-func (s *UserStore) Create(username, password string) error {
+func (s *UserStore) Create(username, password, role string) error {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
+	if role == "" {
+		role = "user"
+	}
 
-	user := User{Username: username, PasswordHash: string(hash), Role: "user"}
+	user := User{Username: username, PasswordHash: string(hash), Role: role}
 	if err := s.db.Create(&user).Error; err != nil {
 		return echo.NewHTTPError(http.StatusConflict, "user already exists")
 	}
@@ -63,16 +66,19 @@ func (s *UserStore) Verify(username, password string) (*User, bool) {
 type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	Role     string `json:"role"`
 }
 
 type Claims struct {
 	Username string `json:"username"`
+	Role     string `json:"role"`
 	jwt.RegisteredClaims
 }
 
-func generateToken(username string) (string, error) {
+func generateToken(username, role string) (string, error) {
 	claims := Claims{
 		Username: username,
+		Role:     role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(1 * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -82,14 +88,14 @@ func generateToken(username string) (string, error) {
 	return token.SignedString(jwtSecret)
 }
 
-// TODO: err가 있거나 token.Valid가 false이면 401 Unauthorized 에러를 반환하세요.
-// (힌트: echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired token"))
 func parseToken(tokenString string) (*Claims, error) {
 	claims := &Claims{}
-	jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
 		return jwtSecret, nil
 	})
-
+	if err != nil || !token.Valid {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired token")
+	}
 	return claims, nil
 }
 
@@ -108,6 +114,17 @@ func jwtMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 
 		c.Set("claims", claims)
 		return next(c)
+	}
+}
+
+// TODO: claims를 꺼내서 claims.Role이 role과 다르면 403 Forbidden을 반환하세요.
+// (힌트: claims := c.Get("claims").(*Claims))
+// (힌트: echo.NewHTTPError(http.StatusForbidden, "insufficient role"))
+func requireRole(role string) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c echo.Context) error {
+			return next(c)
+		}
 	}
 }
 
@@ -131,7 +148,7 @@ func main() {
 		if err := c.Bind(&creds); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
-		if err := store.Create(creds.Username, creds.Password); err != nil {
+		if err := store.Create(creds.Username, creds.Password, creds.Role); err != nil {
 			return err
 		}
 		return c.JSON(http.StatusCreated, map[string]string{"message": "user created"})
@@ -147,7 +164,7 @@ func main() {
 			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		}
 
-		token, err := generateToken(user.Username)
+		token, err := generateToken(user.Username, user.Role)
 		if err != nil {
 			return err
 		}
@@ -160,6 +177,13 @@ func main() {
 			"message": "welcome, " + claims.Username,
 		})
 	}, jwtMiddleware)
+
+	e.GET("/admin", func(c echo.Context) error {
+		claims := c.Get("claims").(*Claims)
+		return c.JSON(http.StatusOK, map[string]string{
+			"message": "admin dashboard for " + claims.Username,
+		})
+	}, jwtMiddleware, requireRole("admin"))
 
 	go func() {
 		if err := e.Start(":8080"); err != nil && err != http.ErrServerClosed {
