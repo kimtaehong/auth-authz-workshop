@@ -8,17 +8,52 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/glebarez/sqlite"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
-type Greeting struct {
-	Name string `json:"name"`
+type User struct {
+	Username     string `gorm:"primaryKey" json:"username"`
+	PasswordHash string `json:"-"`
+	Role         string `gorm:"default:user" json:"role"`
 }
 
-// TODO: name이 빈 문자열이면 "world"로 바꾸고, "hello, " + name을 반환하세요.
-func makeMessage(name string) string {
-	return ""
+type UserStore struct {
+	db *gorm.DB
+}
+
+func NewUserStore(db *gorm.DB) (*UserStore, error) {
+	if err := db.AutoMigrate(&User{}); err != nil {
+		return nil, err
+	}
+	return &UserStore{db: db}, nil
+}
+
+func (s *UserStore) Create(username, password string) error {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+
+	user := User{Username: username, PasswordHash: string(hash), Role: "user"}
+	if err := s.db.Create(&user).Error; err != nil {
+		return echo.NewHTTPError(http.StatusConflict, "user already exists")
+	}
+	return nil
+}
+
+// TODO: username으로 User를 조회하고, bcrypt.CompareHashAndPassword로
+// password를 검증하세요. 성공하면 (*User, true), 실패하면 (nil, false)를 반환합니다.
+func (s *UserStore) Verify(username, password string) (*User, bool) {
+	return nil, false
+}
+
+type credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 func main() {
@@ -26,16 +61,36 @@ func main() {
 	e.Use(middleware.Logger())
 	e.Use(middleware.Recover())
 
-	e.GET("/health", func(c echo.Context) error {
-		return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
-	})
+	db, err := gorm.Open(sqlite.Open("workshop.db"), &gorm.Config{})
+	if err != nil {
+		e.Logger.Fatal(err)
+	}
 
-	e.POST("/echo", func(c echo.Context) error {
-		var g Greeting
-		if err := c.Bind(&g); err != nil {
+	store, err := NewUserStore(db)
+	if err != nil {
+		e.Logger.Fatal(err)
+	}
+
+	e.POST("/register", func(c echo.Context) error {
+		var creds credentials
+		if err := c.Bind(&creds); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
-		return c.JSON(http.StatusOK, map[string]string{"message": makeMessage(g.Name)})
+		if err := store.Create(creds.Username, creds.Password); err != nil {
+			return err
+		}
+		return c.JSON(http.StatusCreated, map[string]string{"message": "user created"})
+	})
+
+	e.POST("/login", func(c echo.Context) error {
+		var creds credentials
+		if err := c.Bind(&creds); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
+		if _, ok := store.Verify(creds.Username, creds.Password); !ok {
+			return c.JSON(http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		}
+		return c.JSON(http.StatusOK, map[string]string{"message": "login ok"})
 	})
 
 	go func() {
