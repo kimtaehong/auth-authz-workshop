@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"net/http"
 	"os"
 	"os/signal"
@@ -17,7 +19,22 @@ import (
 	"gorm.io/gorm"
 )
 
-var jwtSecret = []byte("workshop-super-secret-key")
+// HS256(stage-2)은 서명/검증에 같은 비밀키를 씁니다 — 검증하는 쪽도 비밀을 알아야 합니다.
+// RS256은 개인키로 서명하고 공개키로 검증합니다 — 검증만 하는 서비스는 공개키만 있으면
+// 되고, 토큰을 위조할 수 없습니다. 마이크로서비스가 여러 개일 때, 또는 다음 시간에 다룰
+// SPIFFE/SPIRE의 X.509(공개키 기반 신원)로 넘어가는 다리로 이해하면 됩니다.
+//
+// 데모 편의상 서버 시작할 때마다 새 키쌍을 메모리에서 생성합니다.
+// 실전에서는 키를 파일/시크릿 매니저에 보관하고 로테이션 정책을 둡니다.
+var rsaPrivateKey *rsa.PrivateKey
+
+func init() {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		panic(err)
+	}
+	rsaPrivateKey = key
+}
 
 type User struct {
 	Username     string `gorm:"primaryKey" json:"username"`
@@ -78,18 +95,20 @@ func generateToken(username string) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString(jwtSecret)
+	// HS256 -> RS256: 서명 방식과 개인키만 바뀌고, 나머지 발급 로직은 그대로입니다.
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, claims)
+	return token.SignedString(rsaPrivateKey)
 }
 
-// TODO: err가 있거나 token.Valid가 false이면 401 Unauthorized 에러를 반환하세요.
-// (힌트: echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired token"))
 func parseToken(tokenString string) (*Claims, error) {
 	claims := &Claims{}
-	jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
-		return jwtSecret, nil
+	// 검증은 개인키가 아니라 공개키로 합니다 — 이 공개키가 유출돼도 토큰을 위조할 수 없습니다.
+	token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
+		return &rsaPrivateKey.PublicKey, nil
 	})
-
+	if err != nil || !token.Valid {
+		return nil, echo.NewHTTPError(http.StatusUnauthorized, "invalid or expired token")
+	}
 	return claims, nil
 }
 
