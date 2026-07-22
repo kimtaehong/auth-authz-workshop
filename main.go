@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,9 +14,13 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+	"github.com/open-policy-agent/opa/rego"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+//go:embed policy.rego
+var policyModule string
 
 var jwtSecret = []byte("workshop-super-secret-key")
 
@@ -171,20 +176,55 @@ func requireRole(role string) echo.MiddlewareFunc {
 	}
 }
 
-// TODO: admin이거나 owner인 경우에 더해, claims.Department가 doc.Department와
-// 같으면 열람을 허용하도록 조건을 추가하세요.
+var viewQuery, editQuery rego.PreparedEvalQuery
+
+func initPolicy(ctx context.Context) error {
+	vq, err := rego.New(
+		rego.Query("data.authz.allow_view"),
+		rego.Module("policy.rego", policyModule),
+	).PrepareForEval(ctx)
+	if err != nil {
+		return err
+	}
+	viewQuery = vq
+
+	eq, err := rego.New(
+		rego.Query("data.authz.allow_edit"),
+		rego.Module("policy.rego", policyModule),
+	).PrepareForEval(ctx)
+	if err != nil {
+		return err
+	}
+	editQuery = eq
+
+	return nil
+}
+
+func evalPolicy(ctx context.Context, query rego.PreparedEvalQuery, input map[string]interface{}) bool {
+	results, err := query.Eval(ctx, rego.EvalInput(input))
+	if err != nil || len(results) == 0 || len(results[0].Expressions) == 0 {
+		return false
+	}
+	allowed, ok := results[0].Expressions[0].Value.(bool)
+	return ok && allowed
+}
+
 func canViewDocument(claims *Claims, doc *Document) bool {
-	if claims.Role == "admin" {
-		return true
-	}
-	if claims.Username == doc.Owner {
-		return true
-	}
-	return false
+	return evalPolicy(context.Background(), viewQuery, map[string]interface{}{
+		"role":           claims.Role,
+		"username":       claims.Username,
+		"department":     claims.Department,
+		"owner":          doc.Owner,
+		"doc_department": doc.Department,
+	})
 }
 
 func canEditDocument(claims *Claims, doc *Document) bool {
-	return claims.Role == "admin" || claims.Username == doc.Owner
+	return evalPolicy(context.Background(), editQuery, map[string]interface{}{
+		"role":     claims.Role,
+		"username": claims.Username,
+		"owner":    doc.Owner,
+	})
 }
 
 func main() {
@@ -204,6 +244,10 @@ func main() {
 
 	docStore, err := NewDocumentStore(db)
 	if err != nil {
+		e.Logger.Fatal(err)
+	}
+
+	if err := initPolicy(context.Background()); err != nil {
 		e.Logger.Fatal(err)
 	}
 
