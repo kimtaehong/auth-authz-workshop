@@ -18,7 +18,8 @@ go run main.go
 | `stage-2b-jwt-rs256` | (보너스) HS256 vs RS256 비교 |
 | `stage-3-rbac` | 역할 기반 인가 (RBAC) |
 | `stage-4-abac` | 속성 기반 인가 (ABAC) |
-| `spire-vault-homework` | (과제) SPIFFE/SPIRE로 워크로드 신원 다루기 |
+| `stage5-opa` | (시간 여유 시) ABAC를 OPA(Rego)로 재구현 |
+| `spire-vault-homework-v2` | (과제) SPIFFE/SPIRE로 워크로드 신원 다루기 |
 
 각 브랜치의 `main.go`에는 `TODO` 주석이 있는 부분이 있습니다. 그 부분을 직접
 채워야 그 단계가 온전히 동작합니다. 채우기 전에는 일부러 허점이 있는 상태로

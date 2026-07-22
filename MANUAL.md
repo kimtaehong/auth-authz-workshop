@@ -5,7 +5,7 @@
 - (선택) sqlite3 CLI — DB 내용 직접 확인용. Windows는 `winget install sqlite.sqlite`
   또는 DB Browser for SQLite(GUI) 사용 추천
 - (선택) jq — curl 응답에서 토큰 뽑을 때. Windows는 `winget install jqlang.jq`
-- Docker — `spire-vault-homework` 과제에만 필요
+- Docker — `spire-vault-homework-v2` 과제에만 필요
 - **Windows 사용자**: 이 문서의 curl 예제는 bash 문법입니다. Git Bash 또는 WSL
   사용을 권장합니다 (cmd/PowerShell은 따옴표 처리가 달라서 그대로 복붙하면 깨집니다)
 
@@ -29,6 +29,7 @@ grep -n "TODO" main.go
 | stage-2 | 아무 문자열이나 토큰으로 넣어도 `/protected` 통과 | 위조/만료 토큰이 401로 막힘 |
 | stage-3 | 아무 유저나 `/admin` 접근 가능 | admin role만 접근 가능 |
 | stage-4 | 같은 부서 동료도 문서 열람 403 | 같은 부서면 열람 가능 |
+| stage5-opa | `policy.rego`에 같은 부서 규칙 없음 → 동료도 403 | 규칙 추가 후 200 (Go 코드는 안 건드림) |
 
 먼저 "채우기 전" 상태로 curl을 날려서 문제 상황을 직접 확인한 다음, 코드를
 고치고 나서 다시 curl로 확인하는 순서를 추천합니다.
@@ -52,8 +53,8 @@ curl -i http://localhost:8080/admin -H "Authorization: Bearer $TOKEN"
 
 ## SPIRE/Vault 과제 (Docker 필요)
 ```bash
-git checkout spire-vault-homework
-cat ASSIGNMENT.md      # 과제 요구사항 전체
+git checkout spire-vault-homework-v2
+cat README.md          # 과제 요구사항 전체
 ./scripts/setup.sh     # Vault + SPIRE Server + Agent 자동 기동
 docker compose logs -f spire-agent   # "Node attestation was successful" 확인되면 준비 완료
 ```
