@@ -37,5 +37,5 @@ echo
 echo "완료. 다음 명령으로 상태를 확인하세요:"
 echo "  docker compose logs -f spire-agent"
 echo
-echo "SPIRE Agent가 정상 attest되면, ASSIGNMENT.md를 참고해 워크로드 entry를 등록하고"
+echo "SPIRE Agent가 정상 attest되면, README.md를 참고해 워크로드 entry를 등록하고"
 echo "여러분의 클라이언트에서 Workload API로 X.509-SVID를 받아오세요."
