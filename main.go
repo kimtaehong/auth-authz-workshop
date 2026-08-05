@@ -9,7 +9,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/glebarez/sqlite"
+	"github.com/glebarez/sqlite" // 순수 Go SQLite 드라이버 (cgo 불필요)
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
@@ -17,19 +17,27 @@ import (
 	"gorm.io/gorm"
 )
 
+// 실습용 시크릿입니다. 실전에서는 환경변수/시크릿 매니저에서 읽어야 합니다.
 var jwtSecret = []byte("workshop-super-secret-key")
 
+// User는 DB row 하나를 표현하는 구조체이자 GORM 모델입니다.
+// gorm 태그로 primaryKey, default 값을 struct 위에서 바로 선언합니다.
+// Role은 아직 안 쓰지만 나중 단계(RBAC)에서 쓸 걸 대비해 컬럼은 미리 만들어둡니다.
 type User struct {
 	Username     string `gorm:"primaryKey" json:"username"`
 	PasswordHash string `json:"-"`
 	Role         string `gorm:"default:user" json:"role"`
 }
 
+// UserStore는 GORM으로 SQLite 파일(workshop.db)에 사용자를 저장합니다.
+// 실습 중 터미널에서 `sqlite3 workshop.db "select * from users;"` 로
+// 실제 저장된 값(특히 비밀번호가 해시로만 남는다는 것)을 직접 확인할 수 있습니다.
 type UserStore struct {
 	db *gorm.DB
 }
 
 func NewUserStore(db *gorm.DB) (*UserStore, error) {
+	// AutoMigrate: struct 정의를 보고 테이블이 없으면 만들어줍니다.
 	if err := db.AutoMigrate(&User{}); err != nil {
 		return nil, err
 	}
@@ -47,6 +55,7 @@ func (s *UserStore) Create(username, password, role string) error {
 
 	user := User{Username: username, PasswordHash: string(hash), Role: role}
 	if err := s.db.Create(&user).Error; err != nil {
+		// username은 primaryKey라서 중복 삽입 시 여기로 옵니다.
 		return echo.NewHTTPError(http.StatusConflict, "user already exists")
 	}
 	return nil
@@ -63,18 +72,24 @@ func (s *UserStore) Verify(username, password string) (*User, bool) {
 	return &u, true
 }
 
+// credentials는 /register, /login 요청 바디를 담습니다.
+// 실습 편의를 위해 register에서 role을 직접 지정할 수 있게 열어둡니다.
+// (실전에서는 role 승격에 별도의 관리자 승인 절차가 필요합니다.)
 type credentials struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	Role     string `json:"role"`
 }
 
+// Claims는 JWT 안에 담을 정보입니다. jwt.RegisteredClaims를 embed해서
+// exp(만료시간) 같은 표준 클레임을 그대로 재사용합니다.
 type Claims struct {
 	Username string `json:"username"`
 	Role     string `json:"role"`
 	jwt.RegisteredClaims
 }
 
+// generateToken은 사용자 이름과 role을 받아 서명된 JWT 문자열을 만듭니다.
 func generateToken(username, role string) (string, error) {
 	claims := Claims{
 		Username: username,
@@ -88,6 +103,7 @@ func generateToken(username, role string) (string, error) {
 	return token.SignedString(jwtSecret)
 }
 
+// parseToken은 문자열을 검증하고 Claims를 꺼냅니다.
 func parseToken(tokenString string) (*Claims, error) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(tokenString, claims, func(t *jwt.Token) (interface{}, error) {
@@ -99,6 +115,9 @@ func parseToken(tokenString string) (*Claims, error) {
 	return claims, nil
 }
 
+// jwtMiddleware는 Authorization: Bearer <token> 헤더를 검사하는 Echo 미들웨어입니다.
+// 이 "요청을 가로채서 검사하고, 문제없으면 다음으로 넘긴다" 패턴이
+// 다음 시간 하네스엔지니어링(최소권한 게이트)의 핵심 아이디어이기도 합니다.
 func jwtMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		authHeader := c.Request().Header.Get("Authorization")
@@ -112,17 +131,23 @@ func jwtMiddleware(next echo.HandlerFunc) echo.HandlerFunc {
 			return err
 		}
 
+		// 다음 핸들러에서 꺼내 쓸 수 있도록 컨텍스트에 저장
 		c.Set("claims", claims)
 		return next(c)
 	}
 }
 
-// TODO: claims를 꺼내서 claims.Role이 role과 다르면 403 Forbidden을 반환하세요.
-// (힌트: claims := c.Get("claims").(*Claims))
-// (힌트: echo.NewHTTPError(http.StatusForbidden, "insufficient role"))
+// requireRole은 특정 role을 가진 사용자만 통과시키는 미들웨어를 만들어주는 함수입니다.
+// Go에서 "미들웨어를 만드는 함수"는 이렇게 함수를 반환하는 함수(고차 함수)로 표현합니다.
+// jwtMiddleware 뒤에 체이닝해서 써야 c.Get("claims")를 쓸 수 있습니다.
+//
 func requireRole(role string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			claims := c.Get("claims").(*Claims)
+			if claims.Role != role {
+				return echo.NewHTTPError(http.StatusForbidden, "insufficient role")
+			}
 			return next(c)
 		}
 	}
@@ -171,6 +196,7 @@ func main() {
 		return c.JSON(http.StatusOK, map[string]string{"token": token})
 	})
 
+	// /protected는 jwtMiddleware를 통과해야만 도달할 수 있습니다.
 	e.GET("/protected", func(c echo.Context) error {
 		claims := c.Get("claims").(*Claims)
 		return c.JSON(http.StatusOK, map[string]string{
@@ -178,6 +204,7 @@ func main() {
 		})
 	}, jwtMiddleware)
 
+	// /admin은 jwtMiddleware -> requireRole("admin") 순서로 두 개의 게이트를 통과해야 합니다.
 	e.GET("/admin", func(c echo.Context) error {
 		claims := c.Get("claims").(*Claims)
 		return c.JSON(http.StatusOK, map[string]string{
@@ -185,6 +212,7 @@ func main() {
 		})
 	}, jwtMiddleware, requireRole("admin"))
 
+	// 서버는 별도 goroutine에서 띄우고, 메인 goroutine은 종료 시그널을 기다립니다.
 	go func() {
 		if err := e.Start(":8080"); err != nil && err != http.ErrServerClosed {
 			e.Logger.Fatal("shutting down: ", err)
